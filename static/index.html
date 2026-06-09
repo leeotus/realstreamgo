@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Stream - Memory Pipeline</title>
+<script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#1a1a2e;color:#eee;min-height:100vh;padding:20px}
+.container{max-width:900px;margin:0 auto}
+h1{text-align:center;margin-bottom:24px;font-size:1.5rem;color:#a8d8ea}
+.input-section{display:flex;gap:10px;margin-bottom:20px}
+.input-section input{flex:1;padding:12px 16px;border:1px solid #333;border-radius:8px;background:#16213e;color:#eee;font-size:14px;outline:none}
+.input-section input:focus{border-color:#a8d8ea}
+.input-section button{padding:12px 24px;border:none;border-radius:8px;background:#0f3460;color:#fff;font-size:14px;cursor:pointer;white-space:nowrap}
+.input-section button:hover{background:#1a5276}
+.input-section button:disabled{background:#333;cursor:not-allowed}
+.player-wrap{background:#000;border-radius:12px;overflow:hidden;margin-bottom:20px;position:relative}
+video{width:100%;display:block;min-height:300px}
+.status-panel{background:#16213e;border-radius:8px;padding:16px;font-size:13px;line-height:1.8}
+.label{color:#888;display:inline-block;width:80px}
+.value{color:#a8d8ea}
+.state-running{color:#f9ca24}.state-completed{color:#6ab04c}.state-failed{color:#eb4d4b}
+.overlay{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);color:#aaa;font-size:14px;pointer-events:none;text-align:center}
+.overlay.hidden{display:none}
+.stop-btn{margin-top:12px;padding:8px 16px;border:1px solid #eb4d4b;border-radius:6px;background:transparent;color:#eb4d4b;font-size:13px;cursor:pointer}
+.stop-btn:hover{background:#eb4d4b;color:#fff}
+</style>
+</head>
+<body>
+<div class="container">
+<h1>Stream - Memory-Only Pipeline</h1>
+<div class="input-section">
+<input type="text" id="videoUrl" placeholder="Video URL">
+<button id="startBtn" onclick="start()">Start</button>
+</div>
+<div class="player-wrap">
+<video id="v" controls playsinline></video>
+<div class="overlay" id="overlay">Enter URL and click Start</div>
+</div>
+<div class="status-panel">
+<div><span class="label">Status:</span><span class="value" id="st">Idle</span></div>
+<div><span class="label">Task:</span><span class="value" id="tid">-</span></div>
+<div><span class="label">HDR:</span><span class="value" id="hdr">-</span></div>
+<button class="stop-btn" id="stopBtn" onclick="stopTask()" style="display:none">Stop</button>
+</div>
+</div>
+<script>
+let hls,taskId;
+async function start(){
+ var url=document.getElementById('videoUrl').value.trim();
+ if(!url)return;cleanup();
+ document.getElementById('startBtn').disabled=true;
+ document.getElementById('overlay').textContent='Starting...';
+ var r=await fetch('/api/transcode',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({input_file:url})});
+ var d=await r.json();
+ taskId=d.task_id;
+ document.getElementById('tid').textContent=taskId;
+ updateState(d.state);
+ document.getElementById('stopBtn').style.display='inline-block';
+ pollM3U8(d.hls_url);
+}
+function pollM3U8(url){
+ var n=0;var t=setInterval(function(){
+  n++;document.getElementById('overlay').textContent='Waiting... ('+n+'s)';
+  fetch(url).then(function(r){return r.text()}).then(function(text){
+   if(text.indexOf('#EXTM3U')>=0&&(text.match(/seg_\d+\.ts/g)||[]).length>=2){clearInterval(t);startHLS(url);}
+  }).catch(function(e){});
+  if(n>60){clearInterval(t);document.getElementById('overlay').textContent='Timeout';}
+ },1000);
+}
+function startHLS(url){
+ var v=document.getElementById('v');
+ if(Hls.isSupported()){hls=new Hls({maxBufferLength:30});hls.loadSource(url);hls.attachMedia(v);
+  hls.on(Hls.Events.MANIFEST_PARSED,function(){document.getElementById('overlay').classList.add('hidden');v.play();});
+ }else if(v.canPlayType('application/vnd.apple.mpegurl')){v.src=url;v.play();document.getElementById('overlay').classList.add('hidden');}
+ setInterval(function(){if(!taskId)return;fetch('/api/task/'+taskId).then(function(r){return r.json()}).then(function(s){updateState(s.state);document.getElementById('hdr').textContent=s.is_hdr?'HDR->SDR':'SDR';}).catch(function(e){});},3000);
+}
+async function stopTask(){if(taskId)await fetch('/api/task/'+taskId,{method:'DELETE'});updateState('cancelled');cleanup();}
+function cleanup(){if(hls){hls.destroy();hls=null;}document.getElementById('v').src='';taskId=null;document.getElementById('startBtn').disabled=false;document.getElementById('stopBtn').style.display='none';}
+function updateState(s){var e=document.getElementById('st');e.textContent=s;e.className='value state-'+s;}
+</script>
+</body>
+</html>
